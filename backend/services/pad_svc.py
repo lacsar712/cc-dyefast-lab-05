@@ -1,22 +1,57 @@
 # -*- coding: utf-8 -*-
-"""色牢度染厂台 · 轧染开车（纺织印染主链，非冷链/坞检/矿样同骨）。"""
+"""色牢度染厂台 · 轧染开车（纺织印染主链，非冷链/坞检/矿样同骨）。
+
+df_f05 开车旁锁：轧染推进到「轧染中/已落布」时，pad_svc 不依赖配方页单方面结论，
+自己再走 dye_gate.recipe_gate_for_pad 联读一遍——坯布已点收且挂的是正式定方配方
+（带定方切流锁号）才放行；试配/被回改的配方一律拒在开车口。
+开车落锁时把 recipe_flow_lock.pad_run_no 绑到本开车物化包，账实跨表可联剔。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from db import audit, connect, now_iso
+from services.policy import transition_note, validate_status
+
+DRIVE_STATUSES = ("轧染中", "已落布")
+
+
+def _recipe_side_lock(lot_no: str) -> dict[str, Any]:
+    """开车旁锁：复用 dye_gate 联读判定（延迟导入避免包初始化顺序问题）。"""
+    from services import dye_gate
+    return dye_gate.recipe_gate_for_pad(lot_no)
+
+
+def _annotate_pad(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return row
+    item = dict(row)
+    try:
+        from services import dye_gate
+        recipe = dye_gate.latest_formal_recipe(item.get("lot_no") or "") or dye_gate.latest_recipe(item.get("lot_no") or "")
+        lock = dye_gate.latest_flow_lock_for_recipe(int(recipe["id"]) if recipe else None)
+    except Exception:  # noqa: BLE001 - 注解失败不得拖垮开车列表
+        recipe = None
+        lock = None
+    item["recipe_status"] = (recipe or {}).get("status") or ""
+    item["recipe_no_formal"] = (recipe or {}).get("recipe_no") or ""
+    item["lock_state"] = "锁定" if (recipe and recipe.get("status") == "定方") else ""
+    item["lock_no"] = (lock or {}).get("lock_no") or (recipe or {}).get("lock_no") or ""
+    item["recipe_reject_reason"] = (recipe or {}).get("reject_reason") or ""
+    item["recipe_reject_count"] = int((recipe or {}).get("reject_count") or 0)
+    return item
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM pad_run ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    return [_annotate_pad(dict(r)) for r in rows]
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM pad_run WHERE id=?", (item_id,)).fetchone()
-    return dict(r) if r else None
+    return _annotate_pad(dict(r) if r else None)
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -34,7 +69,14 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("speed_mpm不能为空")
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
+    validate_status("pad_run", str(data["status"]))
     data["speed_mpm"] = float(data["speed_mpm"])
+
+    # 直接以开车态建单也要过开车旁锁（待开建单不拦，后续 update_status 再锁）。
+    if str(data["status"]) in DRIVE_STATUSES:
+        gate = _recipe_side_lock(str(data.get("lot_no") or ""))
+        if not gate.get("ok"):
+            raise ValueError(f"轧染开车旁锁拒绝：{gate.get('reason') or '配方未定方'}")
 
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
@@ -48,8 +90,13 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
             "INSERT INTO pad_run (" + ", ".join(cols) + ") VALUES (" + ph + ")",
             values,
         )
-        conn.commit()
         item_id = int(cur.lastrowid)
+        if str(data["status"]) in DRIVE_STATUSES:
+            conn.execute(
+                "UPDATE recipe_flow_lock SET pad_run_no=? WHERE state='锁定' AND pad_run_no='' AND recipe_no=?",
+                (data["run_no"], data["recipe_no"]),
+            )
+        conn.commit()
     audit("pad_run", item_id, "create", "轧染开车写入", actor)
     item = get_item(item_id)
     if not item:
@@ -60,22 +107,39 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not status:
         raise ValueError("状态不能为空")
-    from services.policy import transition_note, validate_status
     validate_status("pad_run", status)
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+
+    # 开车旁锁：进入轧染中/已落布前，独立联读配方定方与切流锁。
+    if status in DRIVE_STATUSES:
+        gate = _recipe_side_lock(str(old.get("lot_no") or ""))
+        if not gate.get("ok"):
+            raise ValueError(f"轧染开车旁锁拒绝：{gate.get('reason') or '配方未定方'}")
+
     with connect() as conn:
         conn.execute(
             "UPDATE pad_run SET status=?, updated_at=? WHERE id=?",
             (status, now_iso(), item_id),
         )
+        if status in DRIVE_STATUSES:
+            # 切流锁回绑本开车物化包（若锁先于开车建立）。
+            conn.execute(
+                "UPDATE recipe_flow_lock SET pad_run_no=? WHERE state='锁定' AND pad_run_no='' AND recipe_no=?",
+                (old.get("run_no"), old.get("recipe_no")),
+            )
         conn.commit()
     audit("pad_run", item_id, "status", transition_note("pad_run", str(old.get("status")), status), actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("记录不存在")
     return item
+
+
+def start_run(item_id: int, actor: str) -> dict[str, Any]:
+    """显式「开车」动作：待开 -> 轧染中，旁锁与 update_status 同一道闸。"""
+    return update_status(item_id, "轧染中", actor)
 
 
 def search_keyword(kw: str) -> list[dict[str, Any]]:
@@ -89,10 +153,14 @@ def search_keyword(kw: str) -> list[dict[str, Any]]:
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
+    locked_bindings = 0
     for r in rows:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "轧染开车", "total": len(rows), "by_status": by}
+        if r.get("lock_state") == "锁定":
+            locked_bindings += 1
+    return {"title": "轧染开车", "total": len(rows), "by_status": by,
+            "recipe_locked_bindings": locked_bindings}
 
 
 def page_bundle() -> dict[str, Any]:
@@ -101,14 +169,17 @@ def page_bundle() -> dict[str, Any]:
         "title": "轧染开车",
         "table": "pad_run",
         "summary": summarize(),
-        "note": "轧染开车写口只服务本工序；下游可读须走 dye_gate 联读。",
+        "drive_side_lock": "推进轧染中/已落布前经 dye_gate.recipe_gate_for_pad 校验正式定方+切流锁",
+        "note": "轧染开车写口只服务本工序；开车旁锁独立联读配方；下游可读须走 dye_gate 联读。",
     }
 
 
 def lot_snapshot(lot_no: str) -> dict[str, Any]:
     with connect() as conn:
         cloth = conn.execute("SELECT * FROM cloth_lot WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()
-        recipe = conn.execute("SELECT * FROM dye_recipe WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()
+        recipe = conn.execute("SELECT * FROM dye_recipe WHERE lot_no=? AND status='定方' ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()
+        if not recipe:
+            recipe = conn.execute("SELECT * FROM dye_recipe WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()
         pad = conn.execute("SELECT * FROM pad_run WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()
         wash = conn.execute("SELECT * FROM wash_fast WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()
         rub = conn.execute("SELECT * FROM rub_fast WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()
@@ -119,7 +190,7 @@ def lot_snapshot(lot_no: str) -> dict[str, Any]:
         "lot_no": lot_no,
         "cloth": dict(cloth) if cloth else None,
         "recipe": dict(recipe) if recipe else None,
-        "pad": dict(pad) if pad else None,
+        "pad": _annotate_pad(dict(pad)) if pad else None,
         "wash": dict(wash) if wash else None,
         "rub": dict(rub) if rub else None,
         "light": dict(light) if light else None,

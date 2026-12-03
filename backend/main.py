@@ -7,8 +7,11 @@ from waitress import serve
 
 from app_factory import create_app
 from seed import seed_data
+from services import recipe_svc
 
 seed_data()
+# df_f05：旧库中已存在的定方配方也要补写定方切流锁（幂等对账）。
+recipe_svc.ensure_fixed_locks()
 PORT = int(os.environ.get("DYEFAST_PORT", "13400"))
 
 

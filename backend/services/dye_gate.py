@@ -1,8 +1,14 @@
 # -*- coding: utf-8 -*-
-"""染程只读联检（与 coldspan linkage / assay chain 语义正交）。"""
+"""染程只读联检（与 coldspan linkage / assay chain 语义正交）。
+
+df_f05 读侧收口：配方读引用拆开「正式定方集合」与「试配集合」。
+latest_recipe 正式定方优先，后插入的试配影子不得叠印定方；
+recipe_kit_light 是配方齐套灯的唯一读模型：定方=绿但不可回改。
+"""
 from __future__ import annotations
 from typing import Any
 from db import connect
+from services.policy import RECIPE_FIXED, RECIPE_TRIAL, recipe_kit_state
 
 def _one(sql: str, args: tuple[Any, ...]) -> dict[str, Any] | None:
     with connect() as conn:
@@ -12,8 +18,79 @@ def _one(sql: str, args: tuple[Any, ...]) -> dict[str, Any] | None:
 def latest_cloth(lot_no: str):
     return _one("SELECT * FROM cloth_lot WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,))
 
+def latest_formal_recipe(lot_no: str) -> dict[str, Any] | None:
+    """正式集合：该批号下 status='定方' 的现行配方（定方切流锁对象）。"""
+    return _one(
+        "SELECT * FROM dye_recipe WHERE lot_no=? AND status=? ORDER BY id DESC LIMIT 1",
+        (lot_no, RECIPE_FIXED),
+    )
+
+def latest_trial_recipe(lot_no: str) -> dict[str, Any] | None:
+    """试配集合：该批号下最新一条试配（改版草稿/影子轨），永不顶掉正式定方。"""
+    return _one(
+        "SELECT * FROM dye_recipe WHERE lot_no=? AND status=? ORDER BY id DESC LIMIT 1",
+        (lot_no, RECIPE_TRIAL),
+    )
+
 def latest_recipe(lot_no: str):
+    """现行配方读引用：有定方取定方（正式集合），否则退回最新一行（纯试配批）。
+
+    这是「取边后拆开定方与试配、不得叠印」的关键：旧实现 ORDER BY id DESC LIMIT 1
+    会让一条更晚的试配影子把定方旗盖掉。
+    """
+    formal = latest_formal_recipe(lot_no)
+    if formal:
+        return formal
     return _one("SELECT * FROM dye_recipe WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,))
+
+def latest_flow_lock_for_recipe(recipe_id: int | None) -> dict[str, Any] | None:
+    if not recipe_id:
+        return None
+    return _one(
+        "SELECT * FROM recipe_flow_lock WHERE recipe_id=? AND state='锁定' ORDER BY id DESC LIMIT 1",
+        (recipe_id,),
+    )
+
+def recipe_ledger_split(lot_no: str) -> dict[str, Any]:
+    """配方册跨表账实拆分：formal=定方正式条，trials=全部试配条。"""
+    with connect() as conn:
+        formal = conn.execute(
+            "SELECT * FROM dye_recipe WHERE lot_no=? AND status=? ORDER BY id DESC LIMIT 1",
+            (lot_no, RECIPE_FIXED),
+        ).fetchone()
+        trials = conn.execute(
+            "SELECT * FROM dye_recipe WHERE lot_no=? AND status=? ORDER BY id DESC",
+            (lot_no, RECIPE_TRIAL),
+        ).fetchall()
+    formal_d = dict(formal) if formal else None
+    trial_d = [dict(r) for r in trials]
+    # 存在比定方更晚的试配行 = 旧轨影子/双写残留风险信号（读侧只标注，不自行改写）。
+    overprint_risk = bool(formal_d and trial_d and int(trial_d[0]["id"]) > int(formal_d["id"]))
+    return {
+        "lot_no": lot_no,
+        "formal": formal_d,
+        "trials": trial_d,
+        "formal_count": 1 if formal_d else 0,
+        "trial_count": len(trial_d),
+        "overprint_risk": overprint_risk,
+        "read_rule": "formal(定方)优先；trial(试配)另列；最新行不叠印正式定方",
+    }
+
+def recipe_kit_light(lot_no: str) -> dict[str, Any]:
+    """配方齐套灯：供配方列表/详情与开车详情对照。定方涂绿且回改开关锁死。"""
+    r = latest_recipe(lot_no)
+    lock = latest_flow_lock_for_recipe(int(r["id"]) if r else None)
+    state = recipe_kit_state(r, lock)
+    state.update({
+        "lot_no": lot_no,
+        "recipe_id": int(r["id"]) if r else None,
+        "recipe_no": (r or {}).get("recipe_no"),
+        "reject_reason": (r or {}).get("reject_reason") or "",
+        "reject_count": int((r or {}).get("reject_count") or 0),
+        "pad_run_no": (lock or {}).get("pad_run_no") or "",
+        "overprint_risk": recipe_ledger_split(lot_no)["overprint_risk"],
+    })
+    return state
 
 def latest_pad(lot_no: str):
     return _one("SELECT * FROM pad_run WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,))
@@ -110,6 +187,8 @@ def snapshot(lot_no: str) -> dict[str, Any]:
         "lot_no": lot_no,
         "cloth": latest_cloth(lot_no),
         "recipe": latest_recipe(lot_no),
+        "recipe_split": recipe_ledger_split(lot_no),
+        "recipe_kit": recipe_kit_light(lot_no),
         "pad": latest_pad(lot_no),
         "wash": latest_wash(lot_no),
         "rub": latest_rub(lot_no),
@@ -135,6 +214,8 @@ def lab_overview() -> dict[str, Any]:
         fail_wash = int(conn.execute("SELECT COUNT(*) AS c FROM wash_fast WHERE status='未达标'").fetchone()["c"])
         draft_cards = int(conn.execute("SELECT COUNT(*) AS c FROM shade_card WHERE status='草稿色卡'").fetchone()["c"])
         reject = int(conn.execute("SELECT COUNT(*) AS c FROM delta_grade WHERE rank='退染'").fetchone()["c"])
+        locked_recipes = int(conn.execute("SELECT COUNT(*) AS c FROM recipe_flow_lock WHERE state='锁定'").fetchone()["c"])
+        revert_refused = int(conn.execute("SELECT COALESCE(SUM(reject_count),0) AS c FROM dye_recipe").fetchone()["c"])
     risky = [{"lot_no": x["lot_no"], "blockers": explain_blockers(x["lot_no"])} for x in lots[:15] if explain_blockers(x["lot_no"])]
     return {
         "lots": lots,
@@ -142,8 +223,10 @@ def lab_overview() -> dict[str, Any]:
         "fail_wash": fail_wash,
         "draft_cards": draft_cards,
         "reject_grades": reject,
+        "locked_recipes": locked_recipes,
+        "revert_refused_count": revert_refused,
         "risky": risky,
-        "note": "总览只读；无扣留/贯验字段。",
+        "note": "总览只读；定方切流锁与回改拒因跨表联剔。",
     }
 
 def evaluate(lot_no: str) -> dict[str, Any]:
@@ -153,6 +236,7 @@ def refusal_examples() -> list[str]:
     return [
         "待点收坯布不得定方",
         "试配配方不得轧染开车",
+        "定方配方禁回改试配（切流锁硬拒，拒因落配方详情条）",
         "轧染中禁止测三项牢度",
         "三项牢度未测不得判色差",
         "退染色差不得封出厂色卡",
@@ -160,7 +244,10 @@ def refusal_examples() -> list[str]:
     ]
 
 def self_check() -> dict[str, Any]:
-    return {"helpers": ["cloth_ready", "recipe_fixed", "pad_fallen", "wash_ok", "rub_ok", "light_ok", "grade_pass", "explain_blockers", "can_seal_card"], "refusals": refusal_examples()}
+    return {"helpers": ["cloth_ready", "recipe_fixed", "latest_formal_recipe", "latest_trial_recipe",
+                        "recipe_ledger_split", "recipe_kit_light", "pad_fallen", "wash_ok", "rub_ok",
+                        "light_ok", "grade_pass", "explain_blockers", "can_seal_card"],
+            "refusals": refusal_examples()}
 
 
 def stage_matrix(lot_no: str) -> list[dict[str, Any]]:
@@ -233,14 +320,23 @@ def pad_gate_for_fastness(lot_no: str) -> dict[str, Any]:
 
 
 def recipe_gate_for_pad(lot_no: str) -> dict[str, Any]:
+    """轧染开车旁锁的联读判定：坯布点收 + 正式定方配方 + 切流锁号。"""
     if not cloth_ready(lot_no):
         return {"ok": False, "reason": "坯布未点收"}
-    r = latest_recipe(lot_no)
+    r = latest_formal_recipe(lot_no)
     if not r:
+        # 没有定方正式条时，若只有试配也要给试配拒因
+        trial = latest_trial_recipe(lot_no)
+        if trial:
+            return {"ok": False, "reason": "配方仍为试配"}
         return {"ok": False, "reason": "尚无染液配方"}
     if r.get("status") != "定方":
         return {"ok": False, "reason": "配方仍为试配"}
-    return {"ok": True, "reason": "", "recipe_no": r.get("recipe_no")}
+    lock = latest_flow_lock_for_recipe(int(r["id"]))
+    lock_no = (lock or {}).get("lock_no") or r.get("lock_no") or ""
+    return {"ok": True, "reason": "", "recipe_no": r.get("recipe_no"),
+            "recipe_id": r.get("id"), "lock_no": lock_no,
+            "pad_run_no": (lock or {}).get("pad_run_no") or ""}
 
 
 def grade_gate_for_card(lot_no: str) -> dict[str, Any]:
@@ -277,7 +373,10 @@ def dye_report(lot_no: str) -> dict[str, Any]:
         "fastness": fastness_bundle(lot_no),
         "pad_gate": pad_gate_for_fastness(lot_no),
         "recipe_gate": recipe_gate_for_pad(lot_no),
+        "recipe_kit": recipe_kit_light(lot_no),
+        "recipe_ledger": recipe_ledger_split(lot_no),
         "grade_gate": grade_gate_for_card(lot_no),
         "seal": can_seal_card(lot_no),
         "snapshot": snapshot(lot_no),
+        "blockers": explain_blockers(lot_no),
     }

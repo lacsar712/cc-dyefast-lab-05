@@ -9,8 +9,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-DATA_DIR = Path(os.environ.get("DYEFAST_DATA", "/data"))
-DB_PATH = DATA_DIR / "dyefast.sqlite3"
+def data_dir() -> Path:
+    """数据目录按调用时的环境变量解析，保证测试 monkeypatch DYEFAST_DATA 即时生效。"""
+    return Path(os.environ.get("DYEFAST_DATA", "/data"))
+
+def db_path() -> Path:
+    return data_dir() / "dyefast.sqlite3"
+
+# 向后兼容的模块级绑定（新代码请走 db_path()）。
+DATA_DIR = data_dir()
+DB_PATH = db_path()
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS cloth_lot (
@@ -33,8 +41,28 @@ CREATE TABLE IF NOT EXISTS dye_recipe (
     note TEXT,
     actor TEXT NOT NULL DEFAULT 'system',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    reject_reason TEXT NOT NULL DEFAULT '',
+    reject_count INTEGER NOT NULL DEFAULT 0,
+    lock_no TEXT NOT NULL DEFAULT '',
+    locked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS recipe_flow_lock (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lock_no TEXT NOT NULL UNIQUE,
+    recipe_id INTEGER NOT NULL,
+    recipe_no TEXT NOT NULL,
+    lot_no TEXT NOT NULL,
+    pad_run_no TEXT NOT NULL DEFAULT '',
+    lock_kind TEXT NOT NULL DEFAULT '定方切流',
+    state TEXT NOT NULL DEFAULT '锁定',
+    reason TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    released_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_recipe_flow_lock_active
+    ON recipe_flow_lock(recipe_id) WHERE state='锁定';
 CREATE TABLE IF NOT EXISTS pad_run (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_no TEXT NOT NULL UNIQUE,
@@ -116,24 +144,42 @@ CREATE TABLE IF NOT EXISTS audit_trail (
 );
 """
 
+# 旧库升级用：列名 -> 列定义（SQLite ALTER TABLE ADD COLUMN）。
+_RECIPE_MIGRATIONS = {
+    "reject_reason": "TEXT NOT NULL DEFAULT ''",
+    "reject_count": "INTEGER NOT NULL DEFAULT 0",
+    "lock_no": "TEXT NOT NULL DEFAULT ''",
+    "locked_at": "TEXT",
+}
+
 BUSINESS_TABLES = (
-    "cloth_lot", "dye_recipe", "pad_run", "wash_fast", "rub_fast",
+    "cloth_lot", "dye_recipe", "recipe_flow_lock", "pad_run", "wash_fast", "rub_fast",
     "light_fast", "delta_grade", "shade_card",
 )
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(dye_recipe)").fetchall()}
+    for name, decl in _RECIPE_MIGRATIONS.items():
+        if name not in cols:
+            conn.execute(f"ALTER TABLE dye_recipe ADD COLUMN {name} {decl}")
+    conn.commit()
+
 def ensure_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
         conn.executescript(SCHEMA_SQL)
+        _migrate(conn)
         conn.commit()
 
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     ensure_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(db_path(), timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -169,8 +215,9 @@ def recent_audit(limit: int = 30) -> list[dict[str, Any]]:
 def health_snapshot() -> dict[str, Any]:
     return {
         "ok": True,
-        "db": str(DB_PATH),
+        "db": str(db_path()),
         "counts": {t: count_table(t) for t in BUSINESS_TABLES},
-        "hist": {t: table_status_histogram(t) for t in BUSINESS_TABLES},
+        "hist": {t: table_status_histogram(t) for t in BUSINESS_TABLES if t != "recipe_flow_lock"},
         "chain": "cloth→recipe→pad→wash/rub/light→grade→card",
+        "recipe_lock": "定方切流锁：定方配方禁回改试配，拒因落配方详情条",
     }

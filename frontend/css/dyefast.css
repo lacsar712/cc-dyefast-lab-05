@@ -43,7 +43,7 @@ body {
   font-size: 0.9rem;
 }
 .loom-rail a.active, .loom-rail a:hover { background: rgba(61,90,128,0.45); color: #fff; }
-.loom-main { padding: 1rem 1.2rem 2rem; max-width: 1100px; }
+.loom-main { padding: 1rem 1.2rem 2rem; max-width: 1180px; }
 .loom-head h1 { margin: 0 0 0.3rem; color: var(--accent); font-size: 1.45rem; }
 .card {
   background: var(--panel);
@@ -115,6 +115,97 @@ table.data th, table.data td {
   gap: 0.7rem;
 }
 .login-card form { display: flex; flex-direction: column; gap: 0.65rem; }
+
+/* ---- df_f05：配方详情条 / 齐套灯 / 定方锁 / 拒因 ---- */
+.recipe-detail-bar {
+  display: flex;
+  gap: 0.7rem;
+  align-items: flex-start;
+  background: #0f1722;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--indigo);
+  border-radius: 6px;
+  padding: 0.6rem 0.75rem;
+  margin: 0.2rem 0 0.7rem;
+}
+.recipe-detail-body { flex: 1; min-width: 0; }
+.recipe-detail-title { font-weight: 700; color: #b8d4e8; }
+.recipe-detail-meta { font-size: 0.82rem; margin-top: 0.15rem; }
+.detail-row { display: flex; gap: 0.55rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.32rem; }
+.detail-row.meta { font-size: 0.82rem; color: var(--muted); }
+.detail-recipe-no { color: var(--ink); }
+.status-badge {
+  display: inline-block;
+  padding: 0.08rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 0.8rem;
+}
+.lamp {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 auto;
+  box-shadow: 0 0 8px currentColor;
+}
+.lamp-green { background: var(--ok); color: var(--ok); }
+.lamp-amber { background: var(--warn); color: var(--warn); }
+.inline-lamp { display: inline-flex; align-items: center; gap: 0.3rem; }
+.lamp-text { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+.lock-badge {
+  color: var(--accent);
+  border: 1px solid var(--indigo);
+  background: rgba(61, 90, 128, 0.28);
+  border-radius: 4px;
+  padding: 0.1rem 0.45rem;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.reject-line {
+  margin-top: 0.35rem;
+  background: #3a2420;
+  border: 1px solid var(--bad);
+  color: #ffd0c0;
+  border-radius: 5px;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+.reject-empty { background: #14202e; border-color: var(--line); color: var(--muted); }
+.legend { font-size: 0.8rem; display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; margin-bottom: 0; }
+.recipe-board .reject-td { white-space: normal; min-width: 220px; }
+.reject-cell {
+  color: #ffb3a7;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  display: inline-block;
+  max-width: 300px;
+}
+.recipe-board .action-td { white-space: nowrap; }
+.pick-cell { text-align: center; }
+.btn-revert {
+  padding: 0.28rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: linear-gradient(180deg, #b05a44, #7a3527);
+  border: 1px solid #c9705a;
+  border-radius: 5px;
+  color: #ffe9e2;
+  cursor: pointer;
+}
+.btn-revert:hover:not(:disabled) { filter: brightness(1.12); }
+.btn-revert:disabled,
+.btn-revert-off {
+  background: #22303f;
+  border-color: var(--line);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+tr.recipe-row.row-selected td { background: rgba(152, 193, 217, 0.13); }
+tr.recipe-row { cursor: pointer; }
+.lock-cell { font-size: 0.8rem; }
+
 @media (max-width: 800px) {
   .loom-shell { grid-template-columns: 1fr; }
   .loom-rail { position: relative; height: auto; }

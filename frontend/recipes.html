@@ -11,24 +11,33 @@
   <main class="loom-main">
     <header class="loom-head">
       <h1>染液配方</h1>
-      <p class="muted">试配可改；定方后才可轧染开车</p>
+      <p class="muted">试配可改；定方后才可轧染开车；<strong class="st-ok">定方配方切流锁定，禁回改试配</strong></p>
       <p id="session-banner" class="muted">加载会话…</p>
     </header>
     <div id="flash-bar" class="flash hidden"></div>
     <section class="card">
-      <div class="card-head"><h2>在机数据</h2><button type="button" id="btn-refresh">刷新</button></div>
+      <div class="card-head"><h2>在机数据 · 配方册（正式定方 / 试配分列）</h2><button type="button" id="btn-refresh">刷新</button></div>
+      <div id="recipe-detail-bar" class="recipe-detail-bar" aria-live="polite">
+        <span class="lamp lamp-amber" id="recipe-detail-lamp"></span>
+        <div class="recipe-detail-body">
+          <div class="recipe-detail-title" id="recipe-detail-title">配方详情条</div>
+          <div class="recipe-detail-meta muted" id="recipe-detail-meta">点击列表行查看定方态、切流锁与回改拒因</div>
+        </div>
+      </div>
       <div id="data-table"></div>
+      <p class="muted legend">齐套灯：<span class="lamp lamp-green"></span> 绿＝定方齐套可开车（回改锁死）；<span class="lamp lamp-amber"></span> 黄＝试配未定方。回改拒因持久停在详情条并随列表重读。</p>
     </section>
     <section class="card">
-      <h2>本工序写入</h2>
+      <h2>本工序写入（新配方 / 新试配改版）</h2>
       <form id="action-form" class="grid-form" data-write-only>
-        <label>配方号<input name="recipe_no" type="text" required /></label>
+        <label>配方号<input name="recipe_no" type="text" required placeholder="定方改版请用新配方号" /></label>
         <label>坯布批号<input name="lot_no" type="text" required /></label>
         <label>染料代号<input name="dye_code" type="text" required /></label>
-        <label>状态<input name="status" type="text" required /></label>
+        <label>状态<input name="status" type="text" required placeholder="试配 / 定方" /></label>
         <label>备注<input name="note" type="text" /></label>
         <button type="submit" data-write-only>提交写入</button>
       </form>
+      <p class="muted">注意：对已「定方」的配方点「回改试配」会被定方切流锁硬拒（HTTP 409），配方保持定方、不新增试配行；合法改版请用新配方号建试配。</p>
     </section>
     <section class="card">
       <h2>工序汇总</h2>
@@ -36,9 +45,9 @@
       <p class="muted">主链：坯布入厂 → 染液配方 → 轧染开车 → 皂洗/摩擦/日晒牢度 → 色差判级 → 出厂色卡</p>
     </section>
     <section class="card">
-      <h2>染程联读</h2>
+      <h2>染程联读（LOT-秋香03 盯办）</h2>
       <div class="row">
-        <label>坯布批号<input id="cross-lot" placeholder="例如 LOT-靛蓝07" /></label>
+        <label>坯布批号<input id="cross-lot" placeholder="例如 LOT-秋香03" value="LOT-秋香03" /></label>
         <button type="button" id="btn-cross">联读</button>
       </div>
       <pre id="cross-out" class="mono"></pre>

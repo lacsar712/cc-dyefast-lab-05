@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
+"""色牢度染厂台 · 种子数据（LOT-秋香03 主链盯办批）。"""
 from __future__ import annotations
+
 from db import connect, ensure_db, now_iso
+from services.policy import RECIPE_FIXED, RECIPE_REVERT_REASON
+
 
 def seed_data() -> None:
     ensure_db()
@@ -42,6 +46,24 @@ def seed_data() -> None:
             conn.execute(
                 "INSERT INTO pad_run(run_no, lot_no, recipe_no, speed_mpm, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 (run, lot, rec, spd, st, "seed", "seed", ts, ts),
+            )
+        # df_f05：定方配方的切流锁同步写入染程物化包，绑定同配方轧染开车号。
+        pad_by_recipe = {rec: run for run, _lot, rec, _spd, _st in pads}
+        for rno, lot, _dye, st in recipes:
+            if st != RECIPE_FIXED:
+                continue
+            lock_no = f"LCK-{rno}"
+            pad_run_no = pad_by_recipe.get(rno, "")
+            conn.execute(
+                "INSERT INTO recipe_flow_lock(lock_no, recipe_id, recipe_no, lot_no, pad_run_no,"
+                " lock_kind, state, reason, actor, created_at) "
+                "SELECT ?, id, recipe_no, lot_no, ?, '定方切流', '锁定', ?, 'seed', ? "
+                "FROM dye_recipe WHERE recipe_no=?",
+                (lock_no, pad_run_no, RECIPE_REVERT_REASON, ts, rno),
+            )
+            conn.execute(
+                "UPDATE dye_recipe SET lock_no=?, locked_at=? WHERE recipe_no=?",
+                (lock_no, ts, rno),
             )
         conn.execute(
             "INSERT INTO wash_fast(test_no, lot_no, grade, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",

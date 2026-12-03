@@ -3,7 +3,7 @@
   DF.bindPage({
     active: 'pads',
     apiBase: '/api/pads',
-    preferredKeys: ['id', 'run_no', 'lot_no', 'recipe_no', 'speed_mpm', 'status', 'note'],
+    preferredKeys: ['id', 'run_no', 'lot_no', 'recipe_no', 'speed_mpm', 'status', 'recipe_status', 'lock_state', 'lock_no', 'note'],
     formMap: {
       speed_mpm: (v) => Number(v),
     },
